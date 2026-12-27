@@ -2,7 +2,7 @@
 
 Track your Codex usage limits from the macOS menu bar.
 
-CodexMeter shows how much of your 5-hour and weekly Codex limits you've used or have left, and when your limits reset.
+![CodexMeter preview showing the 5-hour and weekly limits in the macOS menu bar](docs/images/codexmeter-preview.png)
 
 ## Features
 
