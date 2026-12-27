@@ -95,6 +95,8 @@ else
 fi
 
 /bin/cp "$root/CodexMeter/Resources/AppIcon.icon/Assets/logo.png" "$contents/Resources/logo.png"
+# Use the exported Icon Composer icon for builds with only Command Line Tools.
+/bin/cp "$root/CodexMeter/Resources/AppIcon.icns" "$contents/Resources/AppIcon.icns"
 
 cat > "$contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -103,6 +105,8 @@ cat > "$contents/Info.plist" <<PLIST
 <dict>
 	<key>CFBundleExecutable</key>
 	<string>CodexMeter</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon.icns</string>
 	<key>CFBundleIdentifier</key>
 	<string>$identifier</string>
 	<key>CFBundleName</key>
