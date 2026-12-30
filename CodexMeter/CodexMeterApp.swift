@@ -9,27 +9,32 @@ struct CodexMeterApp {
         let application = NSApplication.shared
         let controller = MenuBarController()
         application.setActivationPolicy(.accessory)
+        application.mainMenu = makeMainMenu()
         application.delegate = controller
 
         withExtendedLifetime(controller) {
             application.run()
         }
     }
+
+    @MainActor
+    private static func makeMainMenu() -> NSMenu {
+        let mainMenu = NSMenu()
+        let editItem = NSMenuItem(title: "Edit", action: nil, keyEquivalent: "")
+        let editMenu = NSMenu(title: "Edit")
+        editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        mainMenu.addItem(editItem)
+        mainMenu.setSubmenu(editMenu, for: editItem)
+        return mainMenu
+    }
 }
 
 @MainActor
 final class MenuBarController: NSObject, NSApplicationDelegate {
-    private var usageSource: UsageSource = .real
-    private lazy var store: UsageStore = {
-        #if CODEXMETER_PLAYGROUND
-        return UsageStore(service: usageSource, watchesNetworkRecovery: false)
-        #else
-        return UsageStore(service: usageSource)
-        #endif
-    }()
     #if CODEXMETER_PLAYGROUND
     private var scenarioWindow: NSWindow?
     #endif
+    private lazy var store = UsageStore(service: UsageSource.real)
     private let popover = NSPopover()
     private let codexSignIn = CodexSignIn()
     private var statusItem: NSStatusItem?
@@ -110,11 +115,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
 
     #if CODEXMETER_PLAYGROUND
     private func showScenarioPicker() {
-        let picker = PlaygroundScenarioPicker { [weak self] source in
+        let picker = PlaygroundScenarioPicker { [weak self] selection in
             guard let self, self.statusItem == nil else { return }
             self.scenarioWindow?.close()
             self.scenarioWindow = nil
-            self.usageSource = source
+            self.store = selection.makeStore()
             self.startMenuBar()
             self.togglePopover()
         }
@@ -132,6 +137,13 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
     private func usagePanel(state: UsageState) -> UsagePanel {
         UsagePanel(
             state: state,
+            provider: store.provider,
+            setProvider: { [weak self] in self?.store.setProvider($0) },
+            connectDeepSeek: { [weak self] key in
+                guard let self else { throw CancellationError() }
+                try await self.store.connectDeepSeek(apiKey: key)
+            },
+            setStartingBalance: { [weak self] in self?.store.setStartingBalance($0, currency: $1) },
             retry: { [weak self] in self?.store.startRefreshing() },
             refreshSeconds: store.refreshSeconds,
             setRefreshInterval: { [weak self] seconds in self?.store.setRefreshInterval(seconds) },
@@ -141,7 +153,10 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
                 #if CODEXMETER_PLAYGROUND
                 self.store.startRefreshing()
                 #else
-                self.codexSignIn.start { [weak self] in self?.store.startRefreshing() }
+                self.codexSignIn.start { [weak self] in
+                    guard let self, self.store.provider == .codex else { return }
+                    self.store.startRefreshing()
+                }
                 #endif
             },
             quit: { NSApp.terminate(nil) }
@@ -154,19 +169,35 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
 
     private func updateStatusItem(state: UsageState) {
         updateStatusIcon(state: state)
-        guard let snapshot = state.snapshot else {
-            let description: String
-            switch state {
-            case .loading: description = "Loading Codex usage"
-            case .setupRequired: description = "Connect Codex to see usage"
-            case .failed(let reason): description = reason.message
-            default: description = "Codex usage unavailable"
+        let provider = store.provider
+        switch state {
+        case .value(let snapshot):
+            showCodexUsage(snapshot)
+        case .balance(let meters, let isAvailable, _):
+            let amounts = meters.map { $0.balance.formatted($0.balance.amount) }
+            let detailedAmounts = zip(meters, amounts).map { meter, amount in
+                meter.balance.isUSD ? amount : "\(amount) (\(meter.balance.currency))"
             }
-            statusItem?.button?.title = ""
-            statusItem?.button?.toolTip = description
-            statusItem?.button?.setAccessibilityLabel(description)
-            return
+            var description = meters.isEmpty
+                ? "No DeepSeek balance reported"
+                : "DeepSeek balance: " + detailedAmounts.joined(separator: ", ")
+            if !isAvailable {
+                description += ". Insufficient funds for API calls"
+            }
+            setStatusTitle(amounts.joined(separator: " · "), description: description)
+        case .loading:
+            setStatusTitle("", description: provider.loadingMessage)
+        case .setupRequired, .deepSeekSetup(nil):
+            let description = provider == .codex ? "Connect Codex to see usage" : "Connect DeepSeek to see your balance"
+            setStatusTitle("", description: description)
+        case .deepSeekSetup(let issue):
+            setStatusTitle("", description: issue?.localizedDescription ?? "Connect DeepSeek to see your balance")
+        case .failed(let reason):
+            setStatusTitle("", description: reason.message(for: provider))
         }
+    }
+
+    private func showCodexUsage(_ snapshot: UsageSnapshot) {
         let defaults = UserDefaults.standard
         let showFiveHour = defaults.bool(forKey: "showFiveHourLimit")
         let showWeekly = defaults.object(forKey: "showWeeklyLimit") as? Bool ?? true
@@ -183,7 +214,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
             showFiveHour ? "5-hour limit: \(fiveHour) \(mode.suffix)" : nil,
             showWeekly ? "Weekly limit: \(weekly) \(mode.suffix)" : nil
         ].compactMap { $0 }.joined(separator: ", ")
-        statusItem?.button?.title = labels.joined(separator: " · ")
+        setStatusTitle(labels.joined(separator: " · "), description: description)
+    }
+
+    private func setStatusTitle(_ title: String, description: String) {
+        statusItem?.button?.title = title
         statusItem?.button?.toolTip = description
         statusItem?.button?.setAccessibilityLabel(description)
     }
@@ -208,7 +243,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
         let badge: IconBadge?
         switch state {
         case .failed: badge = .error
-        case .setupRequired: badge = .setup
+        case .setupRequired, .deepSeekSetup: badge = .setup
         default: badge = nil
         }
         statusItem?.button?.image = makeStatusIcon(heights: [5, 9, 13], badge: badge)
