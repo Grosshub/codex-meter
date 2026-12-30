@@ -13,6 +13,11 @@ struct DeepSeekBalance: Decodable, Identifiable {
         case amount = "total_balance"
     }
 
+    init(currency: String, amount: Decimal) {
+        self.currency = currency
+        self.amount = amount
+    }
+
     init(from decoder: Decoder) throws {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         currency = try values.decode(String.self, forKey: .currency)
@@ -61,6 +66,21 @@ struct DeepSeekBalanceMeter: Identifiable {
 struct DeepSeekBalanceSnapshot {
     let balances: [DeepSeekBalance]
     let isAvailable: Bool
+}
+
+struct DeepSeekAccess {
+    let readKey: () throws -> String?
+    let saveKey: (String) throws -> Void
+    let loadBalance: (String) async throws -> DeepSeekBalanceSnapshot
+
+    static var live: Self {
+        let service = DeepSeekBalanceService()
+        return Self(
+            readKey: DeepSeekKeychain.read,
+            saveKey: DeepSeekKeychain.save,
+            loadBalance: service.loadBalance
+        )
+    }
 }
 
 enum DeepSeekConnectionError: LocalizedError {

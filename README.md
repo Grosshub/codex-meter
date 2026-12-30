@@ -48,7 +48,7 @@ Open `CodexMeter.xcodeproj` in Xcode 26 or newer. Select the **CodexMeter** sche
 
 ## Playground
 
-The **CodexMeter-Playground** scheme lets you preview loading, success, setup, and error states with sample data.
+The **CodexMeter-Playground** scheme lets you choose **Codex** or **DeepSeek** and preview loading, success, setup, and error states with sample data. For DeepSeek, enter a **Current balance** and **Starting balance**, then choose **Success** to preview the ring. The **Insufficient Funds** scenario uses zero as the current balance. Enter `demo-key` in the DeepSeek setup scenario to simulate connecting without accessing Keychain or the API.
 
 ## License
 

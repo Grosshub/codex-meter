@@ -16,7 +16,12 @@ struct DeepSeekSetupView: View {
             Text("Connect DeepSeek to see your balance")
                 .font(.headline)
             Divider()
+            #if CODEXMETER_PLAYGROUND
+            Text("Enter a test key such as demo-key.")
+                .foregroundStyle(.secondary)
+            #else
             Link("Create an API key on the DeepSeek Platform", destination: URL(string: "https://platform.deepseek.com/api_keys")!)
+            #endif
             SecureField("DeepSeek API key", text: $key)
                 .disabled(isConnecting)
                 .onSubmit(submit)
@@ -71,6 +76,7 @@ struct DeepSeekSetupView: View {
 struct DeepSeekBalanceView: View {
     let meters: [DeepSeekBalanceMeter]
     let isAvailable: Bool
+    let updatedAt: Date
 
     var body: some View {
         VStack(spacing: 12) {
@@ -78,9 +84,18 @@ struct DeepSeekBalanceView: View {
                 ForEach(meters) { meter in
                     balanceRing(meter)
                 }
-                Text("DeepSeek Balance")
-                    .font(.headline)
-                    .offset(y: 10)
+                VStack(spacing: 4) {
+                    Text("DeepSeek Balance")
+                        .font(.headline)
+                    TimelineView(BalanceUpdateSchedule(updatedAt: updatedAt)) { context in
+                        Text("Last updated \(Self.updateAge(since: updatedAt, now: context.date))")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .id(updatedAt)
+                }
+                .padding(.top, 10)
             }
             if meters.isEmpty {
                 Text("No balance reported.")
@@ -94,6 +109,24 @@ struct DeepSeekBalanceView: View {
             }
         }
         .frame(maxWidth: .infinity, minHeight: 186)
+    }
+
+    static func updateAge(since date: Date, now: Date) -> String {
+        let elapsed = now.timeIntervalSince(date)
+        if elapsed < BalanceUpdateSchedule.justNowDuration { return "just now" }
+        let minutes = Int(elapsed / 60)
+        switch minutes {
+        case 0:
+            return "less than a minute ago"
+        case 1..<60:
+            return minutes == 1 ? "1 min ago" : "\(minutes) mins ago"
+        case 60..<1_440:
+            let hours = minutes / 60
+            return hours == 1 ? "1 hr ago" : "\(hours) hrs ago"
+        default:
+            let days = minutes / 1_440
+            return days == 1 ? "1 day ago" : "\(days) days ago"
+        }
     }
 
     private func balanceRing(_ meter: DeepSeekBalanceMeter) -> some View {
@@ -118,12 +151,27 @@ struct DeepSeekBalanceView: View {
             }
             .lineLimit(1)
             .minimumScaleFactor(0.45)
-            .allowsTightening(true)
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 22)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Available balance")
         .accessibilityValue(accessibleBalance)
+    }
+}
+
+private struct BalanceUpdateSchedule: TimelineSchedule {
+    static let justNowDuration: TimeInterval = 3
+    let updatedAt: Date
+
+    func entries(from startDate: Date, mode: Mode) -> AnySequence<Date> {
+        let justNowEnds = updatedAt.addingTimeInterval(Self.justNowDuration)
+        return AnySequence(sequence(first: startDate) { date in
+            if date < justNowEnds { return justNowEnds }
+
+            let elapsed = date.timeIntervalSince(updatedAt)
+            let nextMinute = (floor(elapsed / 60) + 1) * 60
+            return updatedAt.addingTimeInterval(nextMinute)
+        })
     }
 }
 

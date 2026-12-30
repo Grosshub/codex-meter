@@ -118,7 +118,7 @@ enum UsageFailure: CaseIterable, Error {
 enum UsageState {
     case loading
     case value(UsageSnapshot)
-    case balance([DeepSeekBalanceMeter], isAvailable: Bool)
+    case balance([DeepSeekBalanceMeter], isAvailable: Bool, updatedAt: Date)
     case setupRequired
     case deepSeekSetup(DeepSeekConnectionError?)
     case failed(UsageFailure)
@@ -138,12 +138,13 @@ final class UsageStore: ObservableObject {
     private(set) var refreshSeconds: Int
 
     private let service: any UsageLoading
-    private let deepSeekService: DeepSeekBalanceService
+    private let deepSeekAccess: DeepSeekAccess
     private var deepSeekKey: String?
     private let defaults: UserDefaults
     private let watchesNetworkRecovery: Bool
     private let intervalKey = "usageRefreshSeconds"
     private let startingBalancesKey = "deepSeekStartingBalances"
+    private var sampleStartingBalances: [String: String]?
     private var refreshTask: Task<Void, Never>?
     private var isRefreshing = false
     private var connectionMonitor: NWPathMonitor?
@@ -153,12 +154,16 @@ final class UsageStore: ObservableObject {
         defaults: UserDefaults = .standard,
         watchesNetworkRecovery: Bool = true,
         initialProvider: MeterProvider? = nil,
-        deepSeekService: DeepSeekBalanceService = DeepSeekBalanceService()
+        deepSeekAccess: DeepSeekAccess = .live,
+        sampleStartingBalances: [String: Decimal]? = nil
     ) {
         self.service = service
-        self.deepSeekService = deepSeekService
+        self.deepSeekAccess = deepSeekAccess
         self.defaults = defaults
         self.watchesNetworkRecovery = watchesNetworkRecovery
+        self.sampleStartingBalances = sampleStartingBalances?.mapValues {
+            NSDecimalNumber(decimal: $0).stringValue
+        }
         provider = initialProvider ?? defaults.string(forKey: MeterProvider.preferenceKey)
             .flatMap(MeterProvider.init(rawValue:)) ?? .codex
         let saved = defaults.integer(forKey: intervalKey)
@@ -176,14 +181,16 @@ final class UsageStore: ObservableObject {
 
     func connectDeepSeek(apiKey: String) async throws {
         guard provider == .deepSeek else { throw CancellationError() }
-        let snapshot = try await deepSeekService.loadBalance(apiKey: apiKey)
+        let snapshot = try await deepSeekAccess.loadBalance(apiKey)
         try Task.checkCancellation()
         guard provider == .deepSeek else { throw CancellationError() }
 
-        let previousKey = deepSeekKey ?? (try? DeepSeekKeychain.read())
+        let previousKey = deepSeekKey ?? (try? deepSeekAccess.readKey())
         if previousKey != apiKey {
-            try DeepSeekKeychain.save(apiKey)
-            defaults.removeObject(forKey: startingBalancesKey)
+            try deepSeekAccess.saveKey(apiKey)
+            if sampleStartingBalances == nil {
+                defaults.removeObject(forKey: startingBalancesKey)
+            }
         }
         deepSeekKey = apiKey
         stopWatchingConnection()
@@ -193,12 +200,13 @@ final class UsageStore: ObservableObject {
 
     func setStartingBalance(_ amount: Decimal, currency: String) {
         guard amount > 0, !amount.isNaN,
-              case .balance(let meters, let isAvailable) = state,
+              case .balance(let meters, let isAvailable, let updatedAt) = state,
               meters.contains(where: { $0.id == currency }) else { return }
-        var saved = defaults.dictionary(forKey: startingBalancesKey) as? [String: String] ?? [:]
+        var saved = startingBalances
         saved[currency] = NSDecimalNumber(decimal: amount).stringValue
-        defaults.set(saved, forKey: startingBalancesKey)
-        publishDeepSeekBalance(DeepSeekBalanceSnapshot(balances: meters.map(\.balance), isAvailable: isAvailable))
+        startingBalances = saved
+        let snapshot = DeepSeekBalanceSnapshot(balances: meters.map(\.balance), isAvailable: isAvailable)
+        publishDeepSeekBalance(snapshot, updatedAt: updatedAt)
     }
 
     func setRefreshInterval(_ seconds: Int) {
@@ -258,12 +266,12 @@ final class UsageStore: ObservableObject {
                 stopWatchingConnection()
                 state = .value(usage)
             case .deepSeek:
-                guard let key = try deepSeekKey ?? DeepSeekKeychain.read() else {
+                guard let key = try deepSeekKey ?? deepSeekAccess.readKey() else {
                     state = .deepSeekSetup(nil)
                     return
                 }
                 deepSeekKey = key
-                let snapshot = try await deepSeekService.loadBalance(apiKey: key)
+                let snapshot = try await deepSeekAccess.loadBalance(key)
                 try Task.checkCancellation()
                 stopWatchingConnection()
                 publishDeepSeekBalance(snapshot)
@@ -291,9 +299,20 @@ final class UsageStore: ObservableObject {
         }
     }
 
-    private func publishDeepSeekBalance(_ snapshot: DeepSeekBalanceSnapshot) {
-        let saved = defaults.dictionary(forKey: startingBalancesKey) as? [String: String] ?? [:]
-        var startingBalances = saved
+    private var startingBalances: [String: String] {
+        get { sampleStartingBalances ?? (defaults.dictionary(forKey: startingBalancesKey) as? [String: String] ?? [:]) }
+        set {
+            if sampleStartingBalances != nil {
+                sampleStartingBalances = newValue
+            } else {
+                defaults.set(newValue, forKey: startingBalancesKey)
+            }
+        }
+    }
+
+    private func publishDeepSeekBalance(_ snapshot: DeepSeekBalanceSnapshot, updatedAt: Date = .now) {
+        let saved = startingBalances
+        var updated = saved
         let meters = snapshot.balances.map { balance in
             let startingBalance = saved[balance.currency].flatMap {
                 Decimal(string: $0, locale: Locale(identifier: "en_US_POSIX"))
@@ -302,13 +321,13 @@ final class UsageStore: ObservableObject {
                 return DeepSeekBalanceMeter(balance: balance, startingBalance: startingBalance)
             }
             guard balance.amount > 0 else { return DeepSeekBalanceMeter(balance: balance, startingBalance: nil) }
-            startingBalances[balance.currency] = NSDecimalNumber(decimal: balance.amount).stringValue
+            updated[balance.currency] = NSDecimalNumber(decimal: balance.amount).stringValue
             return DeepSeekBalanceMeter(balance: balance, startingBalance: balance.amount)
         }
-        if startingBalances != saved {
-            defaults.set(startingBalances, forKey: startingBalancesKey)
+        if updated != saved {
+            startingBalances = updated
         }
-        state = .balance(meters, isAvailable: snapshot.isAvailable)
+        state = .balance(meters, isAvailable: snapshot.isAvailable, updatedAt: updatedAt)
     }
 
     private func watchForConnection() {

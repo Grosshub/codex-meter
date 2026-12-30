@@ -62,8 +62,8 @@ struct UsagePanel: View {
                     CodexSetupView(signIn: signIn, startSignIn: startSignIn)
                 case .deepSeekSetup(let issue):
                     DeepSeekSetupView(issue: issue, connect: connectDeepSeek)
-                case .balance(let meters, let isAvailable):
-                    DeepSeekBalanceView(meters: meters, isAvailable: isAvailable)
+                case .balance(let meters, let isAvailable, let updatedAt):
+                    DeepSeekBalanceView(meters: meters, isAvailable: isAvailable, updatedAt: updatedAt)
                 case .value, .loading, .failed:
                     usageContent
                 }
@@ -428,7 +428,7 @@ struct RefreshSettings: View {
             case .deepSeekSetup:
                 Text("Go back to connect DeepSeek.")
                     .foregroundStyle(.secondary)
-            case .balance(let meters, _):
+            case .balance(let meters, _, _):
                 ForEach(meters) { meter in
                     DeepSeekStartingBalanceSetting(meter: meter) { amount in
                         setStartingBalance(amount, meter.id)

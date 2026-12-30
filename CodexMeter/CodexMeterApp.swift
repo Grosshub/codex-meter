@@ -31,17 +31,10 @@ struct CodexMeterApp {
 
 @MainActor
 final class MenuBarController: NSObject, NSApplicationDelegate {
-    private var usageSource: UsageSource = .real
-    private lazy var store: UsageStore = {
-        #if CODEXMETER_PLAYGROUND
-        return UsageStore(service: usageSource, watchesNetworkRecovery: false, initialProvider: .codex)
-        #else
-        return UsageStore(service: usageSource)
-        #endif
-    }()
     #if CODEXMETER_PLAYGROUND
     private var scenarioWindow: NSWindow?
     #endif
+    private lazy var store = UsageStore(service: UsageSource.real)
     private let popover = NSPopover()
     private let codexSignIn = CodexSignIn()
     private var statusItem: NSStatusItem?
@@ -122,11 +115,11 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
 
     #if CODEXMETER_PLAYGROUND
     private func showScenarioPicker() {
-        let picker = PlaygroundScenarioPicker { [weak self] source in
+        let picker = PlaygroundScenarioPicker { [weak self] selection in
             guard let self, self.statusItem == nil else { return }
             self.scenarioWindow?.close()
             self.scenarioWindow = nil
-            self.usageSource = source
+            self.store = selection.makeStore()
             self.startMenuBar()
             self.togglePopover()
         }
@@ -180,7 +173,7 @@ final class MenuBarController: NSObject, NSApplicationDelegate {
         switch state {
         case .value(let snapshot):
             showCodexUsage(snapshot)
-        case .balance(let meters, let isAvailable):
+        case .balance(let meters, let isAvailable, _):
             let amounts = meters.map { $0.balance.formatted($0.balance.amount) }
             let detailedAmounts = zip(meters, amounts).map { meter, amount in
                 meter.balance.isUSD ? amount : "\(amount) (\(meter.balance.currency))"
