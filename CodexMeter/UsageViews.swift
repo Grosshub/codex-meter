@@ -331,6 +331,7 @@ struct RefreshSettings: View {
     @State private var refreshSeconds: Int
     @AppStorage("showFiveHourLimit") private var showFiveHour = false
     @AppStorage("showWeeklyLimit") private var showWeekly = true
+    @AppStorage(DeepSeekBalanceView.showLastUpdatedKey) private var showLastUpdated = false
     private let save: (Int) -> Void
     let provider: MeterProvider
     let setProvider: (MeterProvider) -> Void
@@ -424,6 +425,8 @@ struct RefreshSettings: View {
 
     private var deepSeekSettings: some View {
         Group {
+            Toggle("Show last updated", isOn: $showLastUpdated)
+                .toggleStyle(.checkbox)
             switch state {
             case .deepSeekSetup:
                 Text("Go back to connect DeepSeek.")

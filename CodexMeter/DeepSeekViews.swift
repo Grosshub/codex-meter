@@ -74,6 +74,9 @@ struct DeepSeekSetupView: View {
 }
 
 struct DeepSeekBalanceView: View {
+    static let showLastUpdatedKey = "deepSeekShowLastUpdated"
+
+    @AppStorage(DeepSeekBalanceView.showLastUpdatedKey) private var showLastUpdated = false
     let meters: [DeepSeekBalanceMeter]
     let isAvailable: Bool
     let updatedAt: Date
@@ -87,13 +90,15 @@ struct DeepSeekBalanceView: View {
                 VStack(spacing: 4) {
                     Text("DeepSeek Balance")
                         .font(.headline)
-                    TimelineView(BalanceUpdateSchedule(updatedAt: updatedAt)) { context in
-                        Text("Last updated \(Self.updateAge(since: updatedAt, now: context.date))")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
+                    if showLastUpdated {
+                        TimelineView(BalanceUpdateSchedule(updatedAt: updatedAt)) { context in
+                            Text("Last updated \(Self.updateAge(since: updatedAt, now: context.date))")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                        }
+                        .id(updatedAt)
                     }
-                    .id(updatedAt)
                 }
                 .padding(.top, 10)
             }
