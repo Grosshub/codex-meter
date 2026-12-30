@@ -4,10 +4,15 @@ import SwiftUI
 struct UsagePanel: View {
     @Environment(\.colorScheme) private var colorScheme
     let state: UsageState
+    let provider: MeterProvider
+    let setProvider: (MeterProvider) -> Void
+    let connectDeepSeek: (String) async throws -> Void
+    let setStartingBalance: (Decimal, String) -> Void
     let retry: () -> Void
     let refreshSeconds: Int
     let setRefreshInterval: (Int) -> Void
     @State private var showsSettings = false
+    @State private var editsDeepSeekKey = false
     let signIn: CodexSignIn
     let startSignIn: () -> Void
     let quit: () -> Void
@@ -20,8 +25,10 @@ struct UsagePanel: View {
     }()
 
     private var needsSetup: Bool {
-        if case .setupRequired = state { return true }
-        return false
+        switch state {
+        case .setupRequired, .deepSeekSetup: return true
+        default: return false
+        }
     }
 
     private var panelWidth: CGFloat {
@@ -36,11 +43,30 @@ struct UsagePanel: View {
                 .fill(.primary.opacity(0.08))
                 .frame(height: 1)
             if showsSettings {
-                RefreshSettings(seconds: refreshSeconds, save: setRefreshInterval)
-            } else if needsSetup {
-                CodexSetupView(signIn: signIn, startSignIn: startSignIn)
+                if editsDeepSeekKey {
+                    DeepSeekSetupView(onConnected: { editsDeepSeekKey = false }, connect: connectDeepSeek)
+                } else {
+                    RefreshSettings(
+                        seconds: refreshSeconds,
+                        save: setRefreshInterval,
+                        provider: provider,
+                        setProvider: setProvider,
+                        state: state,
+                        setStartingBalance: setStartingBalance,
+                        editDeepSeekKey: { editsDeepSeekKey = true }
+                    )
+                }
             } else {
-                usageContent
+                switch state {
+                case .setupRequired:
+                    CodexSetupView(signIn: signIn, startSignIn: startSignIn)
+                case .deepSeekSetup(let issue):
+                    DeepSeekSetupView(issue: issue, connect: connectDeepSeek)
+                case .balance(let meters, let isAvailable):
+                    DeepSeekBalanceView(meters: meters, isAvailable: isAvailable)
+                case .value, .loading, .failed:
+                    usageContent
+                }
             }
         }
         .padding(16)
@@ -61,41 +87,41 @@ struct UsagePanel: View {
     }
 
     private var usageContent: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 14) {
-                if let snapshot = state.snapshot {
-                    UsageBreakdown(snapshot: snapshot)
-                } else {
-                    switch state {
-                    case .loading:
-                        statusContent("Loading Codex usage") {
-                            TetrisLoadingView(size: 120, speed: 0.8)
-                        }
-                    case .failed(let reason) where reason == .noInternetConnection:
-                        statusContent(reason.message) {
-                            Image(systemName: "wifi.slash")
-                                .font(.system(size: 24))
-                                .foregroundStyle(.secondary)
-                                .accessibilityHidden(true)
-                        }
-                    case .failed(let reason):
-                        statusContent(reason.message) {
-                            Button("Retry", action: retry)
-                        }
-                    case .value, .setupRequired:
-                        EmptyView()
-                    }
+        Group {
+            switch state {
+            case .value(let snapshot):
+                UsageBreakdown(snapshot: snapshot)
+            case .loading:
+                statusContent(provider.loadingMessage) {
+                    TetrisLoadingView(size: 120, speed: 0.8)
                 }
+            case .failed(let reason) where reason == .noInternetConnection:
+                statusContent(reason.message(for: provider)) {
+                    Image(systemName: "wifi.slash")
+                        .font(.system(size: 24))
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                }
+            case .failed(let reason):
+                statusContent(reason.message(for: provider)) {
+                    Button("Retry", action: retry)
+                }
+            case .balance, .setupRequired, .deepSeekSetup:
+                EmptyView()
             }
-            .frame(maxWidth: .infinity, minHeight: 186, alignment: .center)
         }
+        .frame(maxWidth: .infinity, minHeight: 186, alignment: .center)
     }
 
     private var header: some View {
         HStack(spacing: 8) {
             if showsSettings {
                 Button {
-                    showsSettings = false
+                    if editsDeepSeekKey {
+                        editsDeepSeekKey = false
+                    } else {
+                        showsSettings = false
+                    }
                 } label: {
                     Image(systemName: "chevron.left")
                         .frame(width: 24, height: 24)
@@ -114,7 +140,7 @@ struct UsagePanel: View {
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                     .accessibilityHidden(true)
             }
-            Text(showsSettings ? "Settings" : "CodexMeter")
+            Text(editsDeepSeekKey ? "DeepSeek API key" : showsSettings ? "Settings" : "CodexMeter")
                 .font(.system(.headline, design: .rounded, weight: .semibold))
             Spacer()
             if !showsSettings {
@@ -157,12 +183,41 @@ struct UsagePanel: View {
     }
 }
 
+private let usageColors: [Color] = [.cyan, .blue, .purple]
+
+struct ProgressRing<Content: View>: View {
+    let start: Double
+    let end: Double
+    var scale: CGFloat = 1
+    @ViewBuilder let content: Content
+
+    private var diameter: CGFloat { 112 * scale }
+    private let ringWidth: CGFloat = 12
+
+    var body: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(.primary.opacity(0.10), lineWidth: ringWidth)
+            if end > start {
+                Circle()
+                    .trim(from: start, to: end)
+                    .stroke(
+                        LinearGradient(colors: usageColors, startPoint: .bottomTrailing, endPoint: .topLeading),
+                        style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
+                    )
+                    .rotationEffect(.degrees(-90))
+                    .padding(ringWidth / 2)
+            }
+            content
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: diameter, height: diameter)
+    }
+}
+
 private struct UsageBreakdown: View {
     @AppStorage(UsageDisplayMode.preferenceKey) private var displayMode = UsageDisplayMode.remaining
     let snapshot: UsageSnapshot
-
-    private let colors: [Color] = [.cyan, .blue, .purple]
-    private let ringWidth: CGFloat = 12
 
     private static let resetTimeFormatter: DateFormatter = {
         let formatter = DateFormatter()
@@ -199,20 +254,7 @@ private struct UsageBreakdown: View {
         let start = displayMode == .remaining ? used : 0
         let end = displayMode == .remaining ? 1 : used
         let percent = displayMode.percent(for: limit)
-        return ZStack {
-            Circle()
-                .strokeBorder(.primary.opacity(0.10), lineWidth: ringWidth)
-            if end > start {
-                Circle()
-                    .trim(from: start, to: end)
-                    .stroke(
-                        LinearGradient(colors: colors, startPoint: .bottomTrailing, endPoint: .topLeading),
-                        style: StrokeStyle(lineWidth: ringWidth, lineCap: .round)
-                    )
-                    .rotationEffect(.degrees(-90))
-                    .padding(ringWidth / 2)
-            }
-
+        return ProgressRing(start: start, end: end) {
             VStack(alignment: .center, spacing: 2) {
                 Text("\(percent)%")
                     .font(.system(size: 24, weight: .bold, design: .rounded))
@@ -221,9 +263,7 @@ private struct UsageBreakdown: View {
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
-        .frame(width: 112, height: 112)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("5-hour usage")
         .accessibilityValue("\(percent) percent \(displayMode.suffix)")
@@ -250,7 +290,7 @@ private struct UsageBreakdown: View {
                     .overlay(alignment: .leading) {
                         if progress > 0 {
                             Capsule()
-                                .fill(.linearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
+                                .fill(.linearGradient(colors: usageColors, startPoint: .leading, endPoint: .trailing))
                                 .frame(width: geometry.size.width * progress)
                         }
                     }
@@ -292,10 +332,28 @@ struct RefreshSettings: View {
     @AppStorage("showFiveHourLimit") private var showFiveHour = false
     @AppStorage("showWeeklyLimit") private var showWeekly = true
     private let save: (Int) -> Void
+    let provider: MeterProvider
+    let setProvider: (MeterProvider) -> Void
+    let state: UsageState
+    let setStartingBalance: (Decimal, String) -> Void
+    let editDeepSeekKey: () -> Void
 
-    init(seconds: Int, save: @escaping (Int) -> Void) {
+    init(
+        seconds: Int,
+        save: @escaping (Int) -> Void,
+        provider: MeterProvider,
+        setProvider: @escaping (MeterProvider) -> Void,
+        state: UsageState,
+        setStartingBalance: @escaping (Decimal, String) -> Void,
+        editDeepSeekKey: @escaping () -> Void
+    ) {
         _refreshSeconds = State(initialValue: seconds)
         self.save = save
+        self.provider = provider
+        self.setProvider = setProvider
+        self.state = state
+        self.setStartingBalance = setStartingBalance
+        self.editDeepSeekKey = editDeepSeekKey
     }
 
     private var intervalOptions: [Int] {
@@ -313,6 +371,18 @@ struct RefreshSettings: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
+                Text("Provider")
+                Spacer()
+                Picker("Provider", selection: Binding(get: { provider }, set: setProvider)) {
+                    ForEach(MeterProvider.allCases, id: \.self) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.menu)
+                .fixedSize()
+            }
+            HStack {
                 Text("Refresh status every")
                 Spacer()
                 Picker("Refresh status every", selection: $refreshSeconds) {
@@ -326,6 +396,16 @@ struct RefreshSettings: View {
                 .onChange(of: refreshSeconds, perform: save)
             }
             Divider()
+            if provider == .codex {
+                codexSettings
+            } else {
+                deepSeekSettings
+            }
+        }
+    }
+
+    private var codexSettings: some View {
+        Group {
             Picker("Show percentages as", selection: $displayMode) {
                 ForEach(UsageDisplayMode.allCases, id: \.self) { mode in
                     Text(mode.title).tag(mode)
@@ -339,7 +419,28 @@ struct RefreshSettings: View {
                 .toggleStyle(.checkbox)
             Toggle("Weekly limit", isOn: $showWeekly)
                 .toggleStyle(.checkbox)
+        }
+    }
 
+    private var deepSeekSettings: some View {
+        Group {
+            switch state {
+            case .deepSeekSetup:
+                Text("Go back to connect DeepSeek.")
+                    .foregroundStyle(.secondary)
+            case .balance(let meters, _):
+                ForEach(meters) { meter in
+                    DeepSeekStartingBalanceSetting(meter: meter) { amount in
+                        setStartingBalance(amount, meter.id)
+                    }
+                }
+                if !meters.isEmpty { Divider() }
+                Button("Change API key", action: editDeepSeekKey)
+            case .failed:
+                Button("Change API key", action: editDeepSeekKey)
+            default:
+                EmptyView()
+            }
         }
     }
 }

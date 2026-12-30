@@ -14,7 +14,7 @@ struct PlaygroundScenarioPicker: View {
             }
             Menu("Failed") {
                 ForEach(UsageFailure.allCases, id: \.self) { reason in
-                    Button(reason.message) {
+                    Button(reason.message(for: .codex)) {
                         select(.mockError(.failed(reason), delay: self.delay))
                     }
                 }
