@@ -156,10 +156,11 @@ struct CodexUsageService: UsageLoading {
             }
         }
 
+        let clientVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.0.0"
         try send([
             "id": 1,
             "method": "initialize",
-            "params": ["clientInfo": ["name": "codexmeter", "version": "0.1.0"]]
+            "params": ["clientInfo": ["name": "codexmeter", "version": clientVersion]]
         ])
         _ = try await receive(Initialization.self, id: 1)
         try send(["method": "initialized"])
